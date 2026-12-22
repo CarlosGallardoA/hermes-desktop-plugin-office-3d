@@ -471,6 +471,43 @@ def _count_live_subagent_sessions() -> int:
     return int(row[0] or 0) if row else 0
 
 
+_EXTRA_SQL = (
+    "SELECT "
+    "(SELECT model FROM sessions WHERE model IS NOT NULL AND model != '' "
+    "ORDER BY last_activity_at DESC LIMIT 1), "
+    "COUNT(*), "
+    "SUM(COALESCE(input_tokens, 0) + COALESCE(output_tokens, 0)) "
+    "FROM sessions WHERE started_at >= ?"
+)
+
+
+def _read_extra(profile: str) -> Dict[str, Any]:
+    """Model name and last-24h counts. Never reads titles or message content."""
+    path = _db_path(profile)
+    if not os.path.exists(path):
+        return {}
+    with _db_lock:
+        con = _get_ro_conn_unlocked(path)
+        if con is None:
+            return {}
+        try:
+            model, count, tokens = con.execute(_EXTRA_SQL, (time.time() - 86400.0,)).fetchone()
+        except Exception:
+            return {}
+    return {"model": model, "sessions_24h": int(count or 0), "tokens_24h": int(tokens or 0)}
+
+
+def _read_description(profile_dir) -> str:
+    """The profile's one-line role from profile.yaml, or empty."""
+    try:
+        import yaml  # noqa: PLC0415
+
+        data = yaml.safe_load((Path(profile_dir) / "profile.yaml").read_text(encoding="utf-8"))
+        return " ".join(str(data.get("description") or "").split())[:240]
+    except Exception:
+        return ""
+
+
 def _read_profile(
     profile: str,
     delegation_routes: Optional[Dict[str, int]] = None,
@@ -648,7 +685,11 @@ def _collect_state() -> List[Dict[str, Any]]:
     routes = _read_delegation_routes()
     live_subagents = _count_live_subagent_sessions() if routes else 0
     payload = [
-        _read_profile(p, delegation_routes=routes, live_subagents=live_subagents)
+        {
+            **_read_profile(p, delegation_routes=routes, live_subagents=live_subagents),
+            **_read_extra(p),
+            "description": _read_description(Path(_state_path(p)).parent),
+        }
         for p in _discover_profiles()
     ]
     with _state_cache_lock:

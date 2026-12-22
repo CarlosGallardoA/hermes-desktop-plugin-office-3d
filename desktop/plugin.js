@@ -205,6 +205,7 @@ function drawTextWithHalo(c, text, x, y) {
 // Caller MUST have already set c.font and c.textAlign = 'center'.
 // opts: { fontPx, textColor, borderColor?, dotColor? }
 function drawNameBadge(c, text, cx, y, opts) {
+  if (text.length > 18) text = text.slice(0, 17) + '\u2026'
   const fontPx = opts && opts.fontPx ? opts.fontPx : 10
   const padX = 5
   const padY = 2
@@ -607,7 +608,12 @@ function drawHead(c,cx,cy,r,opts) {
 // ---------------------------------------------------------------------------
 const DESK_ROW_SPACING = 3.2
 const DESK_COL_SPACING = 3.6
-const WORK_ORIGIN = { x: 0.5, y: 0.5 }
+const BACK_DEPTH = 6.0   // back row: director office, meeting room, servers
+const FRONT_DEPTH = 7.0  // front row: lounge, games, library, terrace
+const AISLE = 0.5
+const CAFE_W = 8.0
+const WORK_ORIGIN = { x: 0.5, y: BACK_DEPTH + AISLE + 0.5 }
+const DIRECTOR_SLOT = { x: 1.6, y: 1.7 }
 // Floor margin around the desk grid. 3.3 reproduces the original 6.5-deep work
 // floor for a two-row grid, so a six-profile install looks exactly as before.
 const WORK_PAD = 3.3
@@ -693,17 +699,29 @@ function deskGrid(count) {
   return { cols, rows: Math.ceil(n / cols) }
 }
 
-// World-space extents of the whole scene for `count` desks, plus the isometric
-// bounding box used to fit it into the canvas.
+// World-space extents of the campus for `count` desks. Zones are plain
+// rectangles {x, y, w, d} so drawing, placement and tests share the numbers.
 function sceneLayout(count) {
   const { cols, rows } = deskGrid(count)
-  const workW = (cols - 1) * DESK_COL_SPACING + WORK_PAD
-  const workH = (rows - 1) * DESK_ROW_SPACING + WORK_PAD
-  const worldW = Math.max(LOUNGE_W, workW)
-  const loungeY0 = workH + LOUNGE_GAP
-  const worldH = loungeY0 + LOUNGE_DEPTH
-  // Ground plane projects to (w + h) * ISO_X wide and (w + h) * ISO_Y tall;
-  // add the z extent above it (monitors + name labels sit at z ≈ 2.1-3.0).
+  const workW = Math.max(14, (cols - 1) * DESK_COL_SPACING + WORK_PAD)
+  const workH = Math.max(10, (rows - 1) * DESK_ROW_SPACING + WORK_PAD)
+  const worldW = workW + AISLE + CAFE_W
+  const workY = BACK_DEPTH + AISLE
+  const loungeY0 = workY + workH + AISLE
+  const worldH = loungeY0 + FRONT_DEPTH
+  const q = (worldW - 3 * AISLE) / 4
+  const front = (i) => ({ x: i * (q + AISLE), y: loungeY0, w: q, d: FRONT_DEPTH })
+  const zones = {
+    director: { x: 0, y: 0, w: 6.5, d: BACK_DEPTH, label: 'DIRECCIÓN', tint: '#a78bfa' },
+    meeting: { x: 7, y: 0, w: worldW - 7 - 6.5, d: BACK_DEPTH, label: 'SALA DE JUNTAS', tint: '#60a5fa' },
+    servers: { x: worldW - 6, y: 0, w: 6, d: BACK_DEPTH, label: 'SERVIDORES', tint: '#34d399' },
+    work: { x: 0, y: workY, w: workW, d: workH, label: 'PUESTOS DE TRABAJO', tint: '#94a3b8' },
+    cafe: { x: workW + AISLE, y: workY, w: CAFE_W, d: workH, label: 'CAFETERÍA', tint: '#f59e0b' },
+    lounge: { ...front(0), label: 'DESCANSO', tint: '#f472b6' },
+    games: { ...front(1), label: 'SALA DE JUEGOS', tint: '#fb7185' },
+    library: { ...front(2), label: 'BIBLIOTECA', tint: '#c4a484' },
+    terrace: { ...front(3), label: 'TERRAZA', tint: '#4ade80' },
+  }
   return {
     cols,
     rows,
@@ -712,15 +730,56 @@ function sceneLayout(count) {
     worldW,
     worldH,
     loungeY0,
+    zones,
     projW: (worldW + worldH) * ISO_X,
     projH: (worldW + worldH) * ISO_Y + 3.0,
-    // Lounge furniture is anchored so the GROUP is centred in the lounge zone
-    // (see LOUNGE_GROUP_C*), instead of hanging off the work floor's left edge.
-    lounge: {
-      x: worldW / 2 - LOUNGE_GROUP_CX,
-      y: loungeY0 + LOUNGE_DEPTH / 2 - LOUNGE_GROUP_CY,
-    },
+    lounge: { x: zones.lounge.x + 0.3, y: loungeY0 + 0.8 },
   }
+}
+
+// The default profile has the private office; everyone else fills the open plan.
+function slotFor(entries, index, cols) {
+  if (entries[index] && entries[index].profile === 'default') return DIRECTOR_SLOT
+  let n = 0
+  for (let i = 0; i < index; i++) if (entries[i] && entries[i].profile !== 'default') n++
+  return deskSlot(n, cols)
+}
+
+// Where idle people hang out. `pose` picks the figure: sitting or standing.
+function idleSpots(L) {
+  const z = L.zones
+  const at = (zone, dx, dy, pose, activity) => ({ x: zone.x + dx, y: zone.y + dy, pose, activity })
+  const g = z.games, c = z.cafe
+  return [
+    at(z.lounge, 1.2, 2.2, 'sit', 'descansando'),
+    at(g, g.w * 0.5 - 2.0, 2.6, 'stand', 'ping pong'),
+    at(c, 1.8, 3.2, 'sit', 'tomando café'),
+    at(z.library, 1.6, 3.6, 'sit', 'leyendo'),
+    at(z.terrace, 2.0, 2.6, 'stand', 'tomando aire'),
+    at(g, g.w * 0.5 + 2.0, 2.6, 'stand', 'ping pong'),
+    at(c, 4.4, 3.2, 'sit', 'almorzando'),
+    at(z.lounge, 4.0, 2.2, 'sit', 'charlando'),
+    at(c, c.w - 2.0, 1.9, 'stand', 'en la cafetera'),
+    at(g, g.w - 1.3, 5.3, 'stand', 'arcade'),
+    at(c, 1.8, 6.6, 'sit', 'merendando'),
+    at(z.terrace, z.terrace.w - 1.6, 4.4, 'stand', 'paseando'),
+    at(z.library, z.library.w - 1.6, 3.6, 'sit', 'estudiando'),
+    at(c, 4.4, 6.6, 'sit', 'tomando café'),
+  ]
+}
+
+// Idle people rotate between spots every few minutes. Purely decorative: it
+// does not claim the agent is doing anything.
+const ROTATE_MS = 180000
+function assignSpots(idle, L, nowMs) {
+  const spots = idleSpots(L)
+  const shift = Math.floor(nowMs / ROTATE_MS)
+  return idle.map((item, k) => {
+    const n = (k + shift) % spots.length
+    const lap = Math.floor(k / spots.length)
+    const spot = spots[n]
+    return { ...item, spot: lap ? { ...spot, x: spot.x + 0.7 * lap, y: spot.y + 0.7 * lap } : spot }
+  })
 }
 
 function deskSlot(index, cols) {
@@ -782,7 +841,7 @@ function hitTestDesks(entries, frame, px, py) {
   let bestIndex = -1
   let bestDepth = -Infinity
   for (let i = 0; i < entries.length; i++) {
-    const slot = deskSlot(i, layout.cols)
+    const slot = slotFor(entries, i, layout.cols)
     const box = deskHitBox(slot, ox, oy, scale)
     if (px < box.x0 || px > box.x1 || py < box.y0 || py > box.y1) continue
     const depth = slot.x + slot.y
@@ -930,6 +989,272 @@ function drawSelection(c, ox, oy, scale, slot, accent) {
 }
 
 // ---------------------------------------------------------------------------
+// Campus furniture. Every builder pushes {depth, draw} so the whole office is
+// painted back-to-front in one sorted pass.
+// ---------------------------------------------------------------------------
+const UI_FONT = 'px system-ui, -apple-system, "Segoe UI", sans-serif'
+
+function campusItems(env) {
+  const { c, ox, oy, scale, L, P, tSec, entries } = env
+  const items = []
+  const add = (x, y, draw) => items.push({ depth: x + y, draw })
+  const box = (x, y, z, w, d, h, ink, opts) => drawIsoBoxSoft(c, ox, oy, x, y, z, w, d, h, scale, ink, opts)
+  const cyl = (x, y, z0, z1, r, ink) => drawCylinder(c, ox, oy, x, y, z0, z1, r, scale, ink)
+  const disc = (x, y, z, r, ink) => drawIsoDiscSoft(c, ox, oy, x, y, z, r, scale, ink)
+  const pt = (x, y, z) => screenPt(ox, oy, x, y, z, scale)
+  const block = (x, y, z, w, d, h, ink) => add(x + w / 2, y + d / 2, () => box(x, y, z, w, d, h, ink))
+  const plant = (x, y) => add(x, y, () => {
+    cyl(x, y, 0, 0.4, 0.24, '#8a5a3c')
+    cyl(x, y, 0.4, 0.8, 0.1, '#2f6b3f')
+    for (const [dx, dy, dz, r] of [[-0.16, 0, 0.85, 0.26], [0.16, -0.05, 1.0, 0.24], [0, 0.1, 1.2, 0.22]]) {
+      const [sx, sy] = pt(x + dx, y + dy, dz)
+      fillEllipse(c, sx, sy, r * scale, r * scale * 0.85, dz > 1 ? '#4a9d5b' : '#38834a')
+    }
+  })
+  const table = (x, y, r) => add(x, y, () => {
+    cyl(x, y, 0, 0.5, 0.07, P.chairPost)
+    cyl(x, y, 0.5, 0.57, r, P.deskWood)
+  })
+  // Text painted on an upright screen facing +y.
+  const screen = (x, y, z, w, h, lines) => add(x + w / 2, y + 0.1, () => {
+    box(x, y, z, w, 0.1, h, '#1b2430')
+    const [ax, ay] = pt(x + 0.15, y + 0.1, z + h - 0.12)
+    const step = w > 0 ? (w * ISO_Y * scale) / (w * ISO_X * scale) : 0
+    c.save()
+    // Shear the text onto the screen's slanted front face.
+    c.setTransform(c.getTransform().translate(ax, ay).multiply(new DOMMatrix([1, step, 0, 1, 0, 0])))
+    const fontPx = Math.max(6, Math.min(scale * 0.34, (h * scale * 0.8) / lines.length))
+    c.font = '600 ' + fontPx + UI_FONT
+    c.textBaseline = 'top'
+    c.textAlign = 'left'
+    lines.forEach(([text, ink], i) => {
+      c.fillStyle = ink
+      c.fillText(text, 0, i * fontPx * 1.15, w * ISO_X * scale * 0.95)
+    })
+    c.restore()
+  })
+  const z = L.zones
+
+  // Director office: bookshelf, visitor chairs, rug-side plant.
+  for (let i = 0; i < 3; i++) block(0.2, 0.3 + i * 1.3, 0, 0.5, 1.2, 1.7 - (i % 2) * 0.25, '#7a5533')
+  plant(5.6, 0.7)
+  plant(0.7, 5.2)
+  table(4.9, 4.2, 0.5)
+  add(4.0, 4.2, () => { cyl(4.0, 4.2, 0, 0.45, 0.3, P.stool) })
+  add(5.8, 4.2, () => { cyl(5.8, 4.2, 0, 0.45, 0.3, P.stool) })
+
+  // Meeting room: long table, chairs, live dashboard on the back wall.
+  const m = z.meeting
+  const tw = Math.max(3, m.w - 3)
+  const tx = m.x + (m.w - tw) / 2
+  block(tx, 2.6, 0.55, tw, 1.6, 0.12, P.deskWood)
+  for (const fx of [0.3, tw - 0.5]) block(tx + fx, 3.2, 0, 0.2, 0.4, 0.55, P.chairPost)
+  const seats = Math.floor(tw / 1.2)
+  for (let i = 0; i < seats; i++) {
+    const x = tx + 0.6 + i * 1.2
+    for (const y of [2.0, 4.8]) add(x, y, () => {
+      cyl(x, y, 0, 0.42, 0.28, P.chairTop)
+      box(x - 0.25, y < 3 ? y - 0.3 : y + 0.2, 0.4, 0.5, 0.1, 0.55, P.chairBackTop)
+    })
+  }
+  const st = summarize(entries)
+  screen(m.x + m.w / 2 - 2.6, 0.15, 0.9, 5.2, 1.7, [
+    ['TABLERO DEL EQUIPO', '#e5e7eb'],
+    [st.busy + ' trabajando  ·  ' + (st.online - st.busy) + ' en pausa  ·  ' + (entries.length - st.online) + ' fuera', '#86efac'],
+    [formatCompact(st.tokens) + ' tokens  ·  $' + st.cost.toFixed(2), '#fcd34d'],
+  ])
+
+  // Server room: one rack light per profile (green working, amber idle, grey off).
+  const s = z.servers
+  const racks = Math.max(1, Math.ceil(entries.length / 6))
+  for (let r = 0; r < racks; r++) {
+    const x = s.x + 0.6 + r * 1.3
+    add(x + 0.5, 1.6, () => {
+      box(x, 0.8, 0, 1.0, 1.2, 2.1, '#2b313b')
+      entries.slice(r * 6, r * 6 + 6).forEach((e, i) => {
+        const [lx, ly] = pt(x + 0.3, 2.0, 1.85 - i * 0.29)
+        const blink = e.busy ? 0.55 + 0.45 * Math.sin(tSec * 6 + i + r) : 1
+        c.save()
+        c.globalAlpha = blink
+        fillEllipse(c, lx, ly, scale * 0.07, scale * 0.07, e.busy ? '#4ade80' : e.online ? '#fbbf24' : '#6b7280')
+        c.restore()
+      })
+    })
+  }
+  block(s.x + 0.6, 4.3, 0, 2.2, 0.8, 0.7, P.monitorShell)
+
+  // Cafeteria: counter with coffee machine, fridge, tables.
+  const f = z.cafe
+  block(f.x + 0.5, f.y + 0.3, 0, f.w - 2.6, 0.8, 0.85, '#8b6b4a')
+  add(f.x + f.w - 2.4, f.y + 1.2, () => {
+    box(f.x + f.w - 3.2, f.y + 0.45, 0.85, 0.7, 0.5, 0.6, '#b91c1c')
+    for (let i = 0; i < 3; i++) {
+      const [sx, sy] = pt(f.x + f.w - 2.85, f.y + 0.7, 1.55 + ((tSec * 0.35 + i / 3) % 1) * 0.6)
+      c.save()
+      c.globalAlpha = 0.25
+      fillEllipse(c, sx, sy, scale * 0.08, scale * 0.08, '#ffffff')
+      c.restore()
+    }
+  })
+  block(f.x + f.w - 1.3, f.y + 0.3, 0, 0.9, 0.9, 2.0, '#cbd5e1')
+  for (const [dx, dy] of [[3.0, 3.9], [5.6, 3.9], [3.0, 7.3], [5.6, 7.3]]) table(f.x + dx, f.y + dy, 0.55)
+  plant(f.x + f.w - 0.7, f.y + f.d - 0.7)
+
+  // Games: ping pong table with a bouncing ball, foosball, arcade cabinet.
+  const g = z.games
+  const px = g.x + g.w / 2 - 1.3
+  const py = g.y + 2.0
+  add(px + 1.3, py + 0.7, () => {
+    for (const fx of [0.15, 2.35]) for (const fy of [0.1, 1.1]) cyl(px + fx, py + fy, 0, 0.62, 0.05, P.chairPost)
+    box(px, py, 0.62, 2.6, 1.3, 0.08, '#15803d')
+    box(px + 1.28, py, 0.7, 0.04, 1.3, 0.18, '#e5e7eb')
+    const playing = env.players >= 2
+    const u = playing ? Math.abs(((tSec * 0.8) % 2) - 1) : 0.2
+    const [bx, by] = pt(px + 0.2 + u * 2.2, py + 0.65, 0.78 + (playing ? Math.abs(Math.sin(tSec * 5)) * 0.3 : 0))
+    fillEllipse(c, bx, by, scale * 0.07, scale * 0.07, '#fde047')
+  })
+  add(g.x + 2.0, g.y + 5.3, () => {
+    box(g.x + 0.8, g.y + 4.7, 0.45, 1.8, 1.1, 0.4, '#92400e')
+    box(g.x + 0.95, g.y + 4.85, 0.85, 1.5, 0.8, 0.04, '#166534')
+    for (const fx of [1.0, 2.3]) cyl(g.x + fx, g.y + 5.25, 0, 0.45, 0.08, P.chairPost)
+  })
+  add(g.x + g.w - 0.9, g.y + 4.4, () => {
+    box(g.x + g.w - 1.4, g.y + 3.9, 0, 0.9, 0.8, 1.9, '#4338ca')
+    box(g.x + g.w - 1.28, g.y + 4.7, 0.95, 0.66, 0.05, 0.6, ['#22d3ee', '#f472b6', '#a3e635'][Math.floor(tSec) % 3])
+  })
+
+  // Library: tall shelves with coloured spines and a reading table.
+  const b = z.library
+  const inks = ['#ef4444', '#3b82f6', '#22c55e', '#eab308', '#a855f7']
+  for (let n = 0; n < 2; n++) {
+    const x = b.x + 0.5 + n * (b.w / 2)
+    const w = b.w / 2 - 0.9
+    add(x + w / 2, b.y + 0.6, () => {
+      box(x, b.y + 0.3, 0, w, 0.5, 1.9, '#6b4b2a')
+      for (let row = 0; row < 3; row++) for (let i = 0; i * 0.22 < w - 0.3; i++) {
+        box(x + 0.12 + i * 0.22, b.y + 0.8, 0.15 + row * 0.6, 0.16, 0.04, 0.4, inks[(i + row + n) % 5], { edge: false })
+      }
+    })
+  }
+  table(b.x + b.w / 2, b.y + 4.4, 0.8)
+
+  // Terrace: tree, benches, plants.
+  const t = z.terrace
+  add(t.x + t.w - 1.6, t.y + 1.8, () => {
+    cyl(t.x + t.w - 1.6, t.y + 1.8, 0, 1.2, 0.16, '#7c5a3a')
+    for (const [dz, r] of [[1.5, 0.85], [2.05, 0.65], [2.5, 0.4]]) {
+      const [sx, sy] = pt(t.x + t.w - 1.6, t.y + 1.8, dz)
+      fillEllipse(c, sx, sy, r * scale, r * scale * 0.75, dz > 2 ? '#4ade80' : '#22a355')
+    }
+  })
+  block(t.x + 0.9, t.y + 5.2, 0, 2.2, 0.6, 0.45, '#a16207')
+  plant(t.x + 0.6, t.y + 0.7)
+  plant(t.x + t.w - 0.6, t.y + t.d - 0.6)
+
+  // Reception strip plant and lounge plant.
+  plant(z.lounge.x + 0.5, z.lounge.y + 0.5)
+  plant(z.work.x + 0.6, z.work.y + z.work.d - 0.6)
+
+  // Low glass walls on the back and left edge of each room, in short segments
+  // so people in front of or behind them sort correctly.
+  const wall = (x0, y0, x1, y1, tint) => {
+    const n = Math.ceil(Math.max(x1 - x0, y1 - y0))
+    for (let i = 0; i < n; i++) {
+      const a = [x0 + (x1 - x0) * (i / n), y0 + (y1 - y0) * (i / n)]
+      const d = [x0 + (x1 - x0) * ((i + 1) / n), y0 + (y1 - y0) * ((i + 1) / n)]
+      items.push({ depth: (a[0] + a[1] + d[0] + d[1]) / 2 - 0.3, draw: () => {
+        const h = 1.1
+        const quad = [pt(a[0], a[1], 0), pt(d[0], d[1], 0), pt(d[0], d[1], h), pt(a[0], a[1], h)]
+        c.save()
+        c.globalAlpha = 0.13
+        figurePoly(c, quad, tint)
+        c.globalAlpha = 0.7
+        c.strokeStyle = tint
+        c.lineWidth = 2
+        c.beginPath(); c.moveTo(...quad[3]); c.lineTo(...quad[2]); c.stroke()
+        c.restore()
+      } })
+    }
+  }
+  for (const key of ['director', 'meeting', 'servers', 'cafe', 'games', 'library']) {
+    const r = z[key]
+    wall(r.x, r.y, r.x + r.w, r.y, r.tint)
+    wall(r.x, r.y, r.x, r.y + r.d, r.tint)
+  }
+  return items
+}
+
+// A standing figure for people playing, at the coffee machine or outdoors.
+function drawStandingAvatar(c, ox, oy, scale, spot, entry, index, tSec, palette) {
+  const { P, accent } = palette
+  const pcolor = profileColor(entry.profile) || accent
+  const phase = posePhase(entry.profile) * 6.28
+  const sway = 0.04 * Math.sin(tSec * 2 + phase)
+  const { x, y } = spot
+  const project = (p) => screenPt(ox, oy, ...p, scale)
+  const legW = Math.max(1.5, 0.17 * scale)
+  const armW = Math.max(1.4, 0.145 * scale)
+  softShadow(c, ox, oy, x, y, 0.55, scale, P.shadowInk, 0.28)
+  for (const side of [-1, 1]) {
+    drawLimb(c, project([x + side * 0.14, y, 0.72]), project([x + side * 0.17, y + 0.02, 0.04]), legW, P.trouser)
+  }
+  const top = 1.38 + 0.008 * Math.sin(tSec * 1.3 + phase)
+  drawFigureTorso(c, ox, oy, x, y, 0.72, top, 0.26, scale, pcolor, P.trouser)
+  const playing = spot.activity === 'ping pong' || spot.activity === 'arcade'
+  for (const side of [-1, 1]) {
+    const shoulder = [x + side * 0.25, y, top - 0.08]
+    const lift = playing && side > 0
+    const hand = [x + side * 0.34, y + (lift ? 0.3 + sway * 3 : 0.04), lift ? 0.98 : 0.68]
+    const elbow = [x + side * 0.36, y + (lift ? 0.1 : 0), 0.98]
+    drawPoseArm(c, project, shoulder, elbow, hand, armW, shade(pcolor, -0.18), P.skin)
+  }
+  drawFigureBand(c, ox, oy, x, y, top - 0.03, top + 0.11, 0.105, scale, P.skin)
+  const [hx, hy] = project([x, y, top + 0.37])
+  drawHead(c, hx, hy, 0.26 * scale, {
+    skin: P.skin, skinShadow: P.skinShadow, hair: P.hair, hairLit: P.hairLit,
+    facing: LOUNGE_FACING, blink: Math.sin(tSec * 1.4 + index * 2.1) > 0.965 ? 0.14 : 1,
+  })
+  c.save()
+  c.font = '10' + UI_FONT
+  c.textAlign = 'center'
+  drawNameBadge(c, profileName(entry), hx, hy - 0.26 * scale - 8, {
+    fontPx: 10, textColor: nameInk(pcolor, P), borderColor: P.pillBorder, pillColor: P.pillColor,
+  })
+  c.restore()
+}
+
+function drawZones(c, ox, oy, scale, L, P) {
+  for (const zone of Object.values(L.zones)) {
+    c.save()
+    c.globalAlpha = P.mode === 'light' ? 0.16 : 0.11
+    drawFloor(c, ox, oy, zone.x, zone.y, zone.w, zone.d, scale, { fill: zone.tint, stroke: zone.tint })
+    c.restore()
+  }
+}
+
+// Zone names go on top of everything, along each room's front edge.
+function drawZoneLabels(c, ox, oy, scale, L, P) {
+  const fontPx = Math.max(8, Math.min(13, scale * 0.36))
+  c.save()
+  c.font = '700 ' + fontPx + UI_FONT
+  c.textAlign = 'center'
+  for (const zone of Object.values(L.zones)) {
+    // Rooms are named above their back wall; open areas on their outer edge.
+    const open = zone.label === 'DESCANSO' || zone.label === 'TERRAZA'
+    const [x, y] = zone.label === 'PUESTOS DE TRABAJO'
+      ? screenPt(ox, oy, zone.x, zone.y + zone.d / 2, 0.2, scale)
+      : open
+        ? screenPt(ox, oy, zone.x + zone.w / 2, zone.y + zone.d, 0, scale)
+        : screenPt(ox, oy, zone.x + (zone.label === 'SALA DE JUNTAS' ? 1.0 : zone.w / 2), zone.y, 2.3, scale)
+    drawNameBadge(c, zone.label, x, y, {
+      fontPx, textColor: P.mode === 'light' ? shade(zone.tint, -0.55) : zone.tint,
+      borderColor: zone.tint, pillColor: P.pillColor,
+    })
+  }
+  c.restore()
+}
+
+// ---------------------------------------------------------------------------
 // Frame draw.
 // ---------------------------------------------------------------------------
 function drawFrame(canvas, c, entries, tSec, selectedIndex, view) {
@@ -970,65 +1295,54 @@ function drawFrame(canvas, c, entries, tSec, selectedIndex, view) {
   const oy = T.oy
   const scale = T.scale
 
-  // Zone floors
-  drawFloor(c, ox, oy, 0, 0, L.worldW, L.workH, scale, {
-    fill: P.floorWorkFill,
-    stroke,
-  })
-  drawFloor(c, ox, oy, 0, L.loungeY0, L.worldW, LOUNGE_DEPTH, scale, {
-    fill: P.floorLoungeFill,
-    stroke,
-  })
+  drawZones(c, ox, oy, scale, L, P)
 
-  // Zone labels — bottom-right corner of each zone.
-  c.font = '10px system-ui, -apple-system, "Segoe UI", sans-serif'
-  c.fillStyle = textTer
-  c.textAlign = 'right'
-  {
-    const [lx, ly] = iso(L.worldW, L.workH, 0, scale)
-    c.fillText('WORK', ox + lx + 24, oy + ly - 22)
-  }
-  {
-    const [lx, ly] = iso(L.worldW, L.loungeY0 + LOUNGE_DEPTH, 0, scale)
-    c.fillText('LOUNGE', ox + lx + 24, oy + ly - 22)
-  }
-  c.textAlign = 'start'
-
-  // Selection mat under the clicked desk (before the desks, so it is not on top).
   if (
     typeof selectedIndex === 'number' &&
     selectedIndex >= 0 &&
     selectedIndex < entries.length
   ) {
-    drawSelection(c, ox, oy, scale, deskSlot(selectedIndex, L.cols), accent)
+    drawSelection(c, ox, oy, scale, slotFor(entries, selectedIndex, L.cols), accent)
   }
 
-  // Lounge furniture (drawn behind lounge avatars because sofa is at higher y).
-  drawLounge(c, ox, oy, scale, stroke, textQuat, accent, tSec, P, L.lounge)
-
-  // Desks & at-desk avatars — painter's order, back to front.
-  const desks = entries.map((entry, i) => ({ entry, i, slot: deskSlot(i, L.cols) }))
-  desks.sort((a, b) => (a.slot.x + a.slot.y) - (b.slot.x + b.slot.y))
-  for (const { entry, i, slot } of desks) {
-    drawDeskAndAvatar(c, ox, oy, scale, slot, entry, i, tSec,
-      { stroke, textSec, textTer, textQuat, accent, P })
-  }
-
-  // Lounge avatars — only ONLINE-but-idle profiles relax here.
-  // Offline profiles are NOT drawn in the lounge (they simply haven't shown
-  // up); their desk sits empty with a dark screen instead.
-  const lounged = entries
-    .map((entry, i) => ({ entry, i }))
-    .filter(({ entry }) => entry.online && !entry.busy)
-  lounged.forEach(({ entry, i }, idx) => {
-    const slot = loungeSlot(idx, lounged.length, L.lounge)
-    drawLoungeAvatar(c, ox, oy, scale, slot, entry, i, tSec, idx,
-      { stroke, textSec, textTer, accent, P })
+  const idle = assignSpots(
+    entries.map((entry, i) => ({ entry, i })).filter(({ entry }) => entry.online && !entry.busy),
+    L,
+    Date.now(),
+  )
+  const players = idle.filter(({ spot }) => spot.activity === 'ping pong').length
+  const items = campusItems({ c, ox, oy, scale, L, P, tSec, entries, players })
+  entries.forEach((entry, i) => {
+    const slot = slotFor(entries, i, L.cols)
+    items.push({ depth: slot.x + slot.y + 1.6, draw: () =>
+      drawDeskAndAvatar(c, ox, oy, scale, slot, entry, i, tSec,
+        { stroke, textSec, textTer, textQuat, accent, P }) })
   })
+  idle.forEach(({ entry, i, spot }, idx) => {
+    const palette = { stroke, textSec, textTer, accent, P }
+    items.push({ depth: spot.x + spot.y, draw: () => spot.pose === 'stand'
+      ? drawStandingAvatar(c, ox, oy, scale, spot, entry, i, tSec, palette)
+      : drawLoungeAvatar(c, ox, oy, scale, spot, entry, i, tSec, idx, palette) })
+  })
+  const LL = loungeLayout(L.lounge)
+  items.push({ depth: LL.tx + LL.ty + 2.6, draw: () =>
+    drawLounge(c, ox, oy, scale, stroke, textQuat, accent, tSec, P, L.lounge) })
+  items.sort((a, b) => a.depth - b.depth)
+  for (const item of items) item.draw()
+  drawZoneLabels(c, ox, oy, scale, L, P)
+  c.save()
+  c.font = '9' + UI_FONT
+  c.textAlign = 'center'
+  for (const { spot } of idle) {
+    const [ax, ay] = screenPt(ox, oy, spot.x, spot.y, 0, scale)
+    drawNameBadge(c, spot.activity, ax, ay + 9, {
+      fontPx: 9, textColor: P.textSec, borderColor: P.pillBorder, pillColor: P.pillColor,
+    })
+  }
+  c.restore()
 
   // -------------------------------------------------------------------------
-  // (Aggregate stats now render as DOM chips below the canvas — see
-  // OfficeStats — not painted here, so the canvas stays a clean scene.)
+  // (Aggregate stats render as DOM chips below the canvas.)
   // -------------------------------------------------------------------------
 
   // Hand the transform back so a click can be hit-tested against exactly the
@@ -2440,6 +2754,20 @@ function OfficeDetailPanel({ entry, onClose }) {
         children:
           'Usage sums all recorded sessions in this profile’s state.db, not today or this visit. Tokens = input + output; cost = actual USD, falling back to estimated. Missing or unreadable data returns zero. Recent activity does not necessarily mean a running task; unended sessions may be stale. Agents are gateway-reported, not live desktop chats.',
       }),
+      jsxs('div', {
+        className: 'flex flex-col gap-2 border-t border-[var(--ui-stroke-secondary)] pt-2',
+        children: [
+      entry.description
+        ? jsx('p', { className: 'text-xs text-[var(--ui-text-secondary)]', 'data-office-role': true, children: entry.description })
+        : null,
+      entry.model ? jsx(OfficeMetric, { label: 'Modelo (última sesión)', value: String(entry.model) }) : null,
+      entry.sessions_24h != null ? jsx(OfficeMetric, { label: 'Sesiones iniciadas en 24 h', value: String(entry.sessions_24h) }) : null,
+      entry.tokens_24h != null ? jsx(OfficeMetric, { label: 'Tokens de esas sesiones', value: formatCompact(Number(entry.tokens_24h) || 0) }) : null,
+      entry.last_session_activity
+        ? jsx(OfficeMetric, { label: 'Última actividad', value: new Date(entry.last_session_activity * 1000).toLocaleString('es-PE') })
+        : null,
+        ],
+      }),
     ],
   })
 }
@@ -2574,7 +2902,7 @@ function OfficePage({ ctx, prefs }) {
           children: [
             jsx('div', {
               className: 'min-w-0',
-              style: empty ? undefined : { height: 'clamp(380px, 62vh, 760px)' },
+              style: empty ? undefined : { height: 'clamp(480px, 74vh, 920px)' },
               children: empty || jsx(OfficeCanvas, { entries, selectedIndex, onPick: pick }),
             }),
             jsxs('aside', {
