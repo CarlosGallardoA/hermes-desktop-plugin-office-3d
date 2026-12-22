@@ -1290,6 +1290,9 @@ const CHATTER = {
   'paseando': ['🎵', 'Estiro las piernas'],
   'arcade': ['🕹️ ¡Récord!', 'Una ficha más'],
   'caminando': ['Voy', '👋'],
+  'en reunión': ['Te lo delego', 'Anotado 📝', '¿Plazo?'],
+  'en servidores': ['Revisando logs', '🔧', 'Todo en verde'],
+  'investigando': ['🔎', 'Buscando…', 'Lo encontré'],
 }
 
 function bubble(c, x, y, text, P) {
@@ -1360,7 +1363,8 @@ function drawLife(env, idle, nowMs) {
   c.textAlign = 'center'
   entries.forEach((entry, i) => {
     if (!entry.busy) return
-    const slot = slotFor(entries, i, L)
+    const spot = env.away.get(i)
+    const slot = spot ? { x: spot.x - 1.5, y: spot.y - 0.3 } : slotFor(entries, i, L)
     const phase = (tSec * 0.45 + posePhase(entry.profile)) % 1
     const [x, y] = screenPt(ox, oy, slot.x + 1.5, slot.y + 0.3, 1.6 + phase * 1.1, scale)
     c.globalAlpha = 1 - phase
@@ -1374,7 +1378,8 @@ function drawLife(env, idle, nowMs) {
     const a = slotFor(entries, boss, L)
     entries.forEach((entry, i) => {
       if (!(entry.delegated_sessions > 0) || i === boss) return
-      const b = slotFor(entries, i, L)
+      const there = env.away.get(i)
+      const b = there ? { x: there.x - 1, y: there.y - 0.5 } : slotFor(entries, i, L)
       const u = (tSec * 0.35 + i * 0.17) % 1
       const [x, y] = screenPt(ox, oy, a.x + 1 + (b.x - a.x) * u, a.y + 0.5 + (b.y - a.y) * u,
         1.8 + Math.sin(u * Math.PI) * 2.4, scale)
@@ -1401,6 +1406,54 @@ function drawLife(env, idle, nowMs) {
     fontPx: 11, textColor: P.textSec, borderColor: P.pillBorder, pillColor: P.pillColor, full: true,
   })
   c.restore()
+}
+
+// ---- Where a working agent is, from the category of its latest tool. ----
+const DESK_ACTIVITY = 'desk'
+function workRoom(entry) {
+  if (!entry.busy) return DESK_ACTIVITY
+  if (entry.delegated_sessions > 0 || entry.activity === 'meeting') return 'meeting'
+  if (entry.activity === 'servers') return 'servers'
+  // A terminal is ordinary desk work for developers; for infra/security it is the server room.
+  if (entry.activity === 'ops') return ['sec', 'director'].includes(teamOf(entry.profile).id) ? 'servers' : DESK_ACTIVITY
+  if (entry.activity === 'library') return 'library'
+  return DESK_ACTIVITY
+}
+
+function roomSpot(room, n, L) {
+  const z = L.zones[room]
+  if (room === 'meeting') {
+    const tw = Math.max(3, z.w - 3)
+    const seats = Math.floor(tw / 1.2)
+    const x = z.x + (z.w - tw) / 2 + 0.6 + (n % seats) * 1.2
+    return { x, y: Math.floor(n / seats) % 2 ? 2.0 : 4.8, pose: 'sit', activity: 'en reunión' }
+  }
+  if (room === 'servers') return { x: z.x + 1.2 + (n % 4) * 1.2, y: 3.0 + Math.floor(n / 4), pose: 'stand', activity: 'en servidores' }
+  return { x: z.x + 1.0 + (n % 4) * 1.1, y: z.y + 5.4 + Math.floor(n / 4) * 0.6, pose: 'sit', activity: 'investigando' }
+}
+
+// Working agents walk between their desk and the room instead of teleporting.
+const walkers = new Map()
+function workMoves(entries, L, nowMs) {
+  const counts = {}
+  const out = new Map()
+  entries.forEach((entry, i) => {
+    if (!entry.busy) { walkers.delete(entry.profile); return }
+    const room = workRoom(entry)
+    const slot = slotFor(entries, i, L)
+    const goal = room === DESK_ACTIVITY
+      ? { x: slot.x + 0.6, y: slot.y + 1.2 }
+      : roomSpot(room, (counts[room] = (counts[room] || 0) + 1) - 1, L)
+    const last = walkers.get(entry.profile) || { x: goal.x, y: goal.y, t: nowMs }
+    const dx = goal.x - last.x, dy = goal.y - last.y, dist = Math.hypot(dx, dy)
+    const step = WALK_SPEED * Math.min(1, (nowMs - last.t) / 1000)
+    const arrived = dist <= step + 0.01
+    const at = arrived ? { x: goal.x, y: goal.y } : { x: last.x + (dx / dist) * step, y: last.y + (dy / dist) * step }
+    walkers.set(entry.profile, { ...at, t: nowMs })
+    if (!arrived) out.set(i, { ...at, pose: 'stand', activity: 'caminando', walking: true })
+    else if (room !== DESK_ACTIVITY) out.set(i, goal)
+  })
+  return out
 }
 
 // A standing figure for people playing, at the coffee machine or outdoors.
@@ -1546,7 +1599,7 @@ function drawFrame(canvas, c, entries, tSec, selectedIndex, view) {
   entries.forEach((entry, i) => {
     const slot = slotFor(entries, i, L)
     items.push({ depth: slot.x + slot.y + 1.6, draw: () =>
-      drawDeskAndAvatar(c, ox, oy, scale, slot, entry, i, tSec,
+      drawDeskAndAvatar(c, ox, oy, scale, slot, { ...entry, away: away.has(i) }, i, tSec,
         { stroke, textSec, textTer, textQuat, accent, P }) })
   })
   idle.forEach(({ entry, i, spot }, idx) => {
@@ -1558,7 +1611,15 @@ function drawFrame(canvas, c, entries, tSec, selectedIndex, view) {
   const LL = loungeLayout(L.lounge)
   items.push({ depth: LL.tx + LL.ty + 2.6, draw: () =>
     drawLounge(c, ox, oy, scale, stroke, textQuat, accent, tSec, P, L.lounge) })
-  const env = { c, ox, oy, scale, L, P, tSec, entries }
+  const away = workMoves(entries, L, nowMs)
+  away.forEach((spot, i) => {
+    const entry = entries[i]
+    const palette = { stroke, textSec, textTer, accent, P }
+    items.push({ depth: spot.x + spot.y + 0.1, draw: () => spot.pose === 'stand'
+      ? drawStandingAvatar(c, ox, oy, scale, spot, entry, i, tSec, palette)
+      : drawLoungeAvatar(c, ox, oy, scale, spot, { ...entry, idle_since: null }, i, tSec, i, palette) })
+  })
+  const env = { c, ox, oy, scale, L, P, tSec, entries, away }
   for (const kind of ['dog', 'robot']) items.push(drawPet(env, kind, nowMs))
   items.sort((a, b) => a.depth - b.depth)
   for (const item of items) item.draw()
@@ -1566,14 +1627,15 @@ function drawFrame(canvas, c, entries, tSec, selectedIndex, view) {
   c.save()
   c.font = '9' + UI_FONT
   c.textAlign = 'center'
-  for (const { spot } of idle) {
+  for (const spot of [...idle.map((item) => item.spot), ...away.values()]) {
     const [ax, ay] = screenPt(ox, oy, spot.x, spot.y, 0, scale)
     drawNameBadge(c, spot.activity, ax, ay + 9, {
       fontPx: 9, textColor: P.textSec, borderColor: P.pillBorder, pillColor: P.pillColor,
     })
   }
   c.restore()
-  drawLife(env, idle, nowMs)
+  const talkers = [...idle, ...[...away].map(([i, spot]) => ({ spot, entry: entries[i] }))]
+  drawLife(env, talkers, nowMs)
 
   // -------------------------------------------------------------------------
   // (Aggregate stats render as DOM chips below the canvas.)
@@ -2077,7 +2139,7 @@ function drawDeskAndAvatar(c, ox, oy, scale, slot, entry, index, tSec, palette) 
   }
 
   // At-desk avatar only when busy
-  if (busy) {
+  if (busy && !entry.away) {
     const pose = deskPose(slot, entry.profile, tSec)
     const typing = pose.breath
     const cxw = S.cx // sitter centre (world)
@@ -2161,7 +2223,7 @@ function drawDeskAndAvatar(c, ox, oy, scale, slot, entry, index, tSec, palette) 
   // offline -> person hasn't shown up). Still label the empty desk above the
   // chair so you can tell whose station it is. Offline reads dim (grey);
   // idle reads in the profile color.
-  if (!busy) {
+  if (!busy || entry.away) {
     const [dnx, dny] = iso(monX + 0.4, monY + 0.4, 2.25, scale)
     const deskNameFontPx = 10
     c.save()

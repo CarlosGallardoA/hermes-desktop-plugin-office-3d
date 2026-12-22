@@ -497,6 +497,37 @@ def _read_extra(profile: str) -> Dict[str, Any]:
     return {"model": model, "sessions_24h": int(count or 0), "tokens_24h": int(tokens or 0)}
 
 
+_ACTIVITY_BY_TOOL = {
+    "delegate_task": "meeting", "message_agent": "meeting", "office_status": "meeting",
+    "terminal": "ops", "process_manage": "servers", "cronjob_manage": "servers",
+    "web_search": "library", "web_extract": "library", "session_search": "library",
+    "chat_history_lookup": "library", "read_file": "library", "search_files": "library",
+}
+
+
+def _read_activity(profile: str) -> Optional[str]:
+    """Category of the newest tool result in the last 90s. Reads the tool NAME only."""
+    path = _db_path(profile)
+    if not os.path.exists(path):
+        return None
+    since = time.time() - 90.0
+    with _db_lock:
+        con = _get_ro_conn_unlocked(path)
+        if con is None:
+            return None
+        try:
+            row = con.execute(
+                "SELECT tool_name FROM messages WHERE session_id IN "
+                "(SELECT id FROM sessions WHERE last_activity_at >= ?) "
+                "AND tool_name IS NOT NULL AND timestamp >= ? "
+                "ORDER BY timestamp DESC LIMIT 1",
+                (since, since),
+            ).fetchone()
+        except Exception:
+            return None
+    return _ACTIVITY_BY_TOOL.get(row[0]) if row else None
+
+
 def _read_description(profile_dir) -> str:
     """The profile's one-line role from profile.yaml, or empty."""
     try:
@@ -688,6 +719,7 @@ def _collect_state() -> List[Dict[str, Any]]:
         {
             **_read_profile(p, delegation_routes=routes, live_subagents=live_subagents),
             **_read_extra(p),
+            "activity": _read_activity(p),
             "description": _read_description(Path(_state_path(p)).parent),
         }
         for p in _discover_profiles()
