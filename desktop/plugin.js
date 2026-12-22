@@ -833,7 +833,7 @@ function idleSpots(L) {
 
 // Idle people rotate between spots every few minutes. Purely decorative: it
 // does not claim the agent is doing anything.
-const ROTATE_MS = 180000
+const ROTATE_MS = 75000
 function assignSpots(idle, L, nowMs) {
   const spots = idleSpots(L)
   const shift = Math.floor(nowMs / ROTATE_MS)
@@ -1247,6 +1247,162 @@ function campusItems(env) {
   return items
 }
 
+// ---- Life: walking, chatter, pets. All decorative except delegation planes. ----
+const WALK_SPEED = 2.4 // world units per second
+
+// Position along from -> corridor -> corridor -> to after `dist` units, or null once there.
+function walkPoint(from, to, corridorY, dist) {
+  const path = [[from.x, from.y], [from.x, corridorY], [to.x, corridorY], [to.x, to.y]]
+  let left = Math.max(0, dist)
+  for (let i = 0; i < path.length - 1; i++) {
+    const [ax, ay] = path[i], [bx, by] = path[i + 1]
+    const len = Math.hypot(bx - ax, by - ay)
+    if (left < len) return { x: ax + (bx - ax) * (left / len), y: ay + (by - ay) * (left / len) }
+    left -= len
+  }
+  return null
+}
+
+// Each idle person leaves a bit after the previous one, so they do not march together.
+function withWalking(idle, L, nowMs) {
+  const before = assignSpots(idle, L, nowMs - ROTATE_MS)
+  const elapsed = (nowMs % ROTATE_MS) / 1000
+  return idle.map((item, k) => {
+    const from = before[k].spot, to = item.spot
+    const at = walkPoint(from, to, L.loungeY0 - 1.2, (elapsed - (k % 6) * 2.5) * WALK_SPEED)
+    if (!at) return item
+    const waiting = elapsed < (k % 6) * 2.5
+    return { ...item, spot: waiting ? from : { ...at, pose: 'stand', activity: 'caminando', walking: true } }
+  })
+}
+
+const CHATTER = {
+  'ping pong': ['¡Punto!', '¡Revancha!', '10 a 9'],
+  'tomando café': ['☕ Qué rico', 'Uno más y sigo', '☕'],
+  'almorzando': ['🍲 Buen provecho', '¿Ya almorzaste?'],
+  'en la cafetera': ['☕ ¿Alguien más?', 'Se acabó el café'],
+  'merendando': ['🍪', '¿Quieres una?'],
+  'descansando': ['😌', 'Cinco minutitos'],
+  'charlando': ['¿Viste el deploy?', 'Jajaja', '¿Qué tal el finde?'],
+  'leyendo': ['📖', 'Interesante…'],
+  'estudiando': ['🤓', 'Ya entendí'],
+  'tomando aire': ['🌿 Qué buen día', '😎'],
+  'paseando': ['🎵', 'Estiro las piernas'],
+  'arcade': ['🕹️ ¡Récord!', 'Una ficha más'],
+  'caminando': ['Voy', '👋'],
+}
+
+function bubble(c, x, y, text, P) {
+  c.save()
+  c.font = '10' + UI_FONT
+  c.textAlign = 'center'
+  drawNameBadge(c, text, x, y, {
+    fontPx: 10, textColor: P.mode === 'light' ? '#111827' : '#f9fafb',
+    borderColor: P.accent, pillColor: P.mode === 'light' ? '#ffffff' : '#334155', full: true,
+  })
+  figurePoly(c, [[x - 4, y + 7], [x + 4, y + 7], [x, y + 12]], P.accent)
+  c.restore()
+}
+
+function drawPet(env, kind, nowMs) {
+  const { c, ox, oy, scale, L, tSec } = env
+  const y = L.loungeY0 - (kind === 'dog' ? 1.4 : 0.9)
+  const span = L.worldW - 2
+  const speed = kind === 'dog' ? 1.3 : 0.7
+  const lap = ((nowMs / 1000) * speed) % (span * 2)
+  const x = 1 + (lap < span ? lap : span * 2 - lap)
+  const dir = lap < span ? 1 : -1
+  return { depth: x + y, draw: () => {
+    const at = (dx, z) => screenPt(ox, oy, x + dx, y, z, scale)
+    if (kind === 'robot') {
+      drawCylinder(c, ox, oy, x, y, 0, 0.22, 0.36, scale, '#475569')
+      const [lx, ly] = at(0, 0.25)
+      fillEllipse(c, lx, ly, scale * 0.08, scale * 0.06, Math.sin(tSec * 5) > 0 ? '#22d3ee' : '#0e7490')
+      return
+    }
+    const trot = Math.sin(tSec * 9) * 0.07
+    for (const [dx, sw] of [[-0.22, trot], [0.22, -trot]]) {
+      drawLimb(c, at(dx, 0.3), at(dx + sw, 0.02), scale * 0.09, '#a16207')
+    }
+    drawCylinder(c, ox, oy, x, y, 0.22, 0.46, 0.24, scale, '#d97706')
+    drawLimb(c, at(-0.26 * dir, 0.42), at(-0.46 * dir, 0.62 + Math.sin(tSec * 12) * 0.1), scale * 0.08, '#d97706')
+    const [hx, hy] = at(0.3 * dir, 0.6)
+    fillEllipse(c, hx, hy, scale * 0.18, scale * 0.16, '#f59e0b')
+    for (const ear of [-1, 1]) fillEllipse(c, hx + ear * scale * 0.13, hy - scale * 0.1, scale * 0.06, scale * 0.11, '#92400e')
+    fillEllipse(c, hx + dir * scale * 0.09, hy, scale * 0.035, scale * 0.035, '#111827')
+  } }
+}
+
+// Chatter, typing symbols, delegation planes, night light and the clock.
+function drawLife(env, idle, nowMs) {
+  const { c, ox, oy, scale, L, P, tSec, entries } = env
+  const hour = new Date(nowMs).getHours()
+  const night = hour >= 18 || hour < 6
+  if (night) {
+    c.save()
+    c.fillStyle = 'rgba(12, 18, 48, 0.28)'
+    c.fillRect(0, 0, c.canvas.width, c.canvas.height)
+    c.globalCompositeOperation = 'lighter'
+    entries.forEach((entry, i) => {
+      if (!entry.busy) return
+      const slot = slotFor(entries, i, L)
+      const [x, y] = screenPt(ox, oy, slot.x + DESK_W / 2, slot.y + 0.6, 1.0, scale)
+      const g = c.createRadialGradient(x, y, 0, x, y, scale * 1.9)
+      g.addColorStop(0, 'rgba(255, 200, 110, 0.20)')
+      g.addColorStop(1, 'rgba(255, 200, 110, 0)')
+      fillEllipse(c, x, y, scale * 1.9, scale * 1.4, g)
+    })
+    c.restore()
+  }
+  // Floating code symbols over people who are really working.
+  c.save()
+  c.font = '700 ' + Math.max(9, scale * 0.3) + UI_FONT
+  c.textAlign = 'center'
+  entries.forEach((entry, i) => {
+    if (!entry.busy) return
+    const slot = slotFor(entries, i, L)
+    const phase = (tSec * 0.45 + posePhase(entry.profile)) % 1
+    const [x, y] = screenPt(ox, oy, slot.x + 1.5, slot.y + 0.3, 1.6 + phase * 1.1, scale)
+    c.globalAlpha = 1 - phase
+    c.fillStyle = profileColor(entry.profile) || P.accent
+    c.fillText(['{ }', '</>', '✓', '⚡'][(Math.floor(tSec * 0.45 + posePhase(entry.profile)) + i) % 4], x, y)
+  })
+  c.restore()
+  // Real data: a paper plane from Hermes to each agent running a delegation.
+  const boss = entries.findIndex((e) => e.profile === 'default')
+  if (boss >= 0) {
+    const a = slotFor(entries, boss, L)
+    entries.forEach((entry, i) => {
+      if (!(entry.delegated_sessions > 0) || i === boss) return
+      const b = slotFor(entries, i, L)
+      const u = (tSec * 0.35 + i * 0.17) % 1
+      const [x, y] = screenPt(ox, oy, a.x + 1 + (b.x - a.x) * u, a.y + 0.5 + (b.y - a.y) * u,
+        1.8 + Math.sin(u * Math.PI) * 2.4, scale)
+      const k = scale * 0.22
+      figurePoly(c, [[x + k, y], [x - k, y - k * 0.7], [x - k * 0.45, y]], '#ffffff')
+      figurePoly(c, [[x + k, y], [x - k * 0.45, y], [x - k * 0.8, y + k * 0.55]], '#cbd5e1')
+    })
+  }
+  // One or two people talking at a time.
+  const turn = Math.floor(nowMs / 4000)
+  if (idle.length) {
+    for (const n of new Set([turn % idle.length, (turn * 7 + 3) % idle.length])) {
+      const { spot, entry } = idle[n]
+      const lines = CHATTER[spot.activity] || ['👋']
+      const [x, y] = screenPt(ox, oy, spot.x, spot.y, spot.pose === 'stand' ? 2.0 : 1.7, scale)
+      bubble(c, x, y - 28, lines[(turn + Math.floor(posePhase(entry.profile) * 10)) % lines.length], P)
+    }
+  }
+  const [wx, wy] = screenPt(ox, oy, L.zones.meeting.x + L.zones.meeting.w - 0.9, 0.2, 2.5, scale)
+  c.save()
+  c.font = '700 11' + UI_FONT
+  c.textAlign = 'center'
+  drawNameBadge(c, (night ? '🌙 ' : '☀️ ') + new Date(nowMs).toLocaleTimeString('es-PE', { hour: '2-digit', minute: '2-digit' }), wx, wy, {
+    fontPx: 11, textColor: P.textSec, borderColor: P.pillBorder, pillColor: P.pillColor, full: true,
+  })
+  c.restore()
+}
+
 // A standing figure for people playing, at the coffee machine or outdoors.
 function drawStandingAvatar(c, ox, oy, scale, spot, entry, index, tSec, palette) {
   const { P, accent } = palette
@@ -1259,7 +1415,8 @@ function drawStandingAvatar(c, ox, oy, scale, spot, entry, index, tSec, palette)
   const armW = Math.max(1.4, 0.145 * scale)
   softShadow(c, ox, oy, x, y, 0.55, scale, P.shadowInk, 0.28)
   for (const side of [-1, 1]) {
-    drawLimb(c, project([x + side * 0.14, y, 0.72]), project([x + side * 0.17, y + 0.02, 0.04]), legW, P.trouser)
+    const step = spot.walking ? Math.sin(tSec * 8 + phase) * 0.22 * side : 0
+    drawLimb(c, project([x + side * 0.14, y, 0.72]), project([x + side * 0.17 + step, y + 0.02, 0.04 + Math.max(0, step) * 0.3]), legW, P.trouser)
   }
   const top = 1.38 + 0.008 * Math.sin(tSec * 1.3 + phase)
   drawFigureTorso(c, ox, oy, x, y, 0.72, top, 0.26, scale, pcolor, P.trouser)
@@ -1378,11 +1535,12 @@ function drawFrame(canvas, c, entries, tSec, selectedIndex, view) {
     drawSelection(c, ox, oy, scale, slotFor(entries, selectedIndex, L), accent)
   }
 
-  const idle = assignSpots(
+  const nowMs = Date.now()
+  const idle = withWalking(assignSpots(
     entries.map((entry, i) => ({ entry, i })).filter(({ entry }) => entry.online && !entry.busy),
     L,
-    Date.now(),
-  )
+    nowMs,
+  ), L, nowMs)
   const players = idle.filter(({ spot }) => spot.activity === 'ping pong').length
   const items = campusItems({ c, ox, oy, scale, L, P, tSec, entries, players })
   entries.forEach((entry, i) => {
@@ -1400,6 +1558,8 @@ function drawFrame(canvas, c, entries, tSec, selectedIndex, view) {
   const LL = loungeLayout(L.lounge)
   items.push({ depth: LL.tx + LL.ty + 2.6, draw: () =>
     drawLounge(c, ox, oy, scale, stroke, textQuat, accent, tSec, P, L.lounge) })
+  const env = { c, ox, oy, scale, L, P, tSec, entries }
+  for (const kind of ['dog', 'robot']) items.push(drawPet(env, kind, nowMs))
   items.sort((a, b) => a.depth - b.depth)
   for (const item of items) item.draw()
   drawZoneLabels(c, ox, oy, scale, L, P)
@@ -1413,6 +1573,7 @@ function drawFrame(canvas, c, entries, tSec, selectedIndex, view) {
     })
   }
   c.restore()
+  drawLife(env, idle, nowMs)
 
   // -------------------------------------------------------------------------
   // (Aggregate stats render as DOM chips below the canvas.)
