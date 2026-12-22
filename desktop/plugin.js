@@ -205,7 +205,7 @@ function drawTextWithHalo(c, text, x, y) {
 // Caller MUST have already set c.font and c.textAlign = 'center'.
 // opts: { fontPx, textColor, borderColor?, dotColor? }
 function drawNameBadge(c, text, cx, y, opts) {
-  if (text.length > 18) text = text.slice(0, 17) + '\u2026'
+  if (!(opts && opts.full) && text.length > 18) text = text.slice(0, 17) + '\u2026'
   const fontPx = opts && opts.fontPx ? opts.fontPx : 10
   const padX = 5
   const padY = 2
@@ -699,15 +699,79 @@ function deskGrid(count) {
   return { cols, rows: Math.ceil(n / cols) }
 }
 
+// Workstation per role: screens are {x, w, h} along the desk.
+const two = [{ x: 0.16, w: 0.9 }, { x: 1.12, w: 0.9 }]
+const RIGS = {
+  ultrawide: { name: 'PC con monitor ultrawide', screens: [{ x: 0.2, w: 1.8, h: 0.62 }] },
+  dual: { name: 'PC con 2 monitores', screens: two },
+  triple: { name: 'PC con 3 monitores', screens: [{ x: 0.04, w: 0.68, h: 0.52 }, { x: 0.76, w: 0.68, h: 0.52 }, { x: 1.48, w: 0.68, h: 0.52 }] },
+  studio: { name: 'Estación de edición: 2 monitores y parlantes', screens: [{ x: 0.3, w: 0.62, h: 0.56 }, { x: 0.98, w: 1.0, h: 0.78 }], speakers: true },
+  review: { name: 'Monitor grande y audífonos', screens: [{ x: 0.42, w: 1.3, h: 0.8 }], headphones: true },
+  docked: { name: 'Laptop con monitor externo', screens: [{ x: 0.2, w: 0.92 }], laptop: { x: 1.3, w: 0.7 } },
+  laptop: { name: 'Laptop', screens: [], laptop: { x: 0.6, w: 0.85 } },
+}
+const RIG_OF = {
+  default: 'ultrawide',
+  'tom-dev': 'dual', 'tester-web': 'dual', 'betina-reviewer-qa-migraciones': 'dual',
+  'betino-security': 'triple', 'tobby-devops': 'triple',
+  video: 'studio', 'calidad-video': 'review', guionista: 'laptop',
+  correo: 'laptop', 'jobi-empleos': 'laptop', taski: 'docked', timesheet: 'docked',
+}
+function rigOf(profile) {
+  return RIGS[RIG_OF[profile]] || RIGS.docked
+}
+
+// Fixed team assignment; profiles not listed here go to GENERAL.
+const TEAMS = [
+  { id: 'dev', label: 'DESARROLLO Y QA', tint: '#60a5fa', members: ['tom-dev', 'tester-web', 'betina-reviewer-qa-migraciones'] },
+  { id: 'av', label: 'AUDIOVISUAL', tint: '#f472b6', members: ['video', 'guionista', 'calidad-video'] },
+  { id: 'sec', label: 'CIBERSEGURIDAD E INFRA', tint: '#f87171', members: ['betino-security', 'tobby-devops'] },
+  { id: 'admin', label: 'ADMINISTRACIÓN Y GESTIÓN', tint: '#fbbf24', members: ['correo', 'timesheet', 'taski', 'jobi-empleos'] },
+  { id: 'general', label: 'GENERAL', tint: '#94a3b8', members: [] },
+]
+function teamOf(profile) {
+  if (profile === 'default') return { id: 'director', label: 'DIRECCIÓN' }
+  return TEAMS.find((team) => team.members.includes(profile)) || TEAMS[TEAMS.length - 1]
+}
+
+// Two team areas per row, each with two desks per row. Only teams that have at
+// least one visible profile get an area.
+const POD_W = DESK_COL_SPACING + WORK_PAD
+const POD_GAP = 1.7
+function teamPods(profiles) {
+  const present = TEAMS
+    .map((team) => ({ team, ids: profiles.filter((id) => id !== 'default' && teamOf(id) === team) }))
+    .filter(({ ids }) => ids.length)
+  const pods = []
+  const slots = {}
+  let y = 0
+  for (let r = 0; r < present.length; r += 2) {
+    const pair = present.slice(r, r + 2)
+    const d = Math.max(...pair.map(({ ids }) => (Math.ceil(ids.length / 2) - 1) * DESK_ROW_SPACING + WORK_PAD + 1.0))
+    pair.forEach(({ team, ids }, col) => {
+      const x = col * (POD_W + POD_GAP)
+      const top = BACK_DEPTH + AISLE + y
+      pods.push({ x, y: top, w: POD_W, d, label: team.label, tint: team.tint })
+      ids.forEach((id, i) => {
+        slots[id] = { x: x + 0.7 + (i % 2) * DESK_COL_SPACING, y: top + 1.1 + Math.floor(i / 2) * DESK_ROW_SPACING }
+      })
+    })
+    y += d + POD_GAP
+  }
+  return { pods, slots, width: 2 * POD_W + POD_GAP, height: Math.max(0, y - POD_GAP) }
+}
+
 // World-space extents of the campus for `count` desks. Zones are plain
 // rectangles {x, y, w, d} so drawing, placement and tests share the numbers.
-function sceneLayout(count) {
-  const { cols, rows } = deskGrid(count)
-  const workW = Math.max(14, (cols - 1) * DESK_COL_SPACING + WORK_PAD)
-  const workH = Math.max(10, (rows - 1) * DESK_ROW_SPACING + WORK_PAD)
+function sceneLayout(entries) {
+  const profiles = Array.isArray(entries) ? entries.map((e) => e.profile) : []
+  const { cols, rows } = deskGrid(profiles.length)
+  const teams = teamPods(profiles)
+  const workW = teams.width
+  const workH = Math.max(10, teams.height)
   const worldW = workW + AISLE + CAFE_W
   const workY = BACK_DEPTH + AISLE
-  const loungeY0 = workY + workH + AISLE
+  const loungeY0 = workY + workH + AISLE + 2.4
   const worldH = loungeY0 + FRONT_DEPTH
   const q = (worldW - 3 * AISLE) / 4
   const front = (i) => ({ x: i * (q + AISLE), y: loungeY0, w: q, d: FRONT_DEPTH })
@@ -715,14 +779,15 @@ function sceneLayout(count) {
     director: { x: 0, y: 0, w: 6.5, d: BACK_DEPTH, label: 'DIRECCIÓN', tint: '#a78bfa' },
     meeting: { x: 7, y: 0, w: worldW - 7 - 6.5, d: BACK_DEPTH, label: 'SALA DE JUNTAS', tint: '#60a5fa' },
     servers: { x: worldW - 6, y: 0, w: 6, d: BACK_DEPTH, label: 'SERVIDORES', tint: '#34d399' },
-    work: { x: 0, y: workY, w: workW, d: workH, label: 'PUESTOS DE TRABAJO', tint: '#94a3b8' },
     cafe: { x: workW + AISLE, y: workY, w: CAFE_W, d: workH, label: 'CAFETERÍA', tint: '#f59e0b' },
     lounge: { ...front(0), label: 'DESCANSO', tint: '#f472b6' },
     games: { ...front(1), label: 'SALA DE JUEGOS', tint: '#fb7185' },
     library: { ...front(2), label: 'BIBLIOTECA', tint: '#c4a484' },
     terrace: { ...front(3), label: 'TERRAZA', tint: '#4ade80' },
   }
+  teams.pods.forEach((pod, i) => { zones['team' + i] = pod })
   return {
+    slots: teams.slots,
     cols,
     rows,
     workW,
@@ -737,12 +802,10 @@ function sceneLayout(count) {
   }
 }
 
-// The default profile has the private office; everyone else fills the open plan.
-function slotFor(entries, index, cols) {
-  if (entries[index] && entries[index].profile === 'default') return DIRECTOR_SLOT
-  let n = 0
-  for (let i = 0; i < index; i++) if (entries[i] && entries[i].profile !== 'default') n++
-  return deskSlot(n, cols)
+// The default profile has the private office; everyone else sits with its team.
+function slotFor(entries, index, L) {
+  const profile = entries[index] && entries[index].profile
+  return (profile !== 'default' && L.slots[profile]) || DIRECTOR_SLOT
 }
 
 // Where idle people hang out. `pose` picks the figure: sitting or standing.
@@ -841,7 +904,7 @@ function hitTestDesks(entries, frame, px, py) {
   let bestIndex = -1
   let bestDepth = -Infinity
   for (let i = 0; i < entries.length; i++) {
-    const slot = slotFor(entries, i, layout.cols)
+    const slot = slotFor(entries, i, layout)
     const box = deskHitBox(slot, ox, oy, scale)
     if (px < box.x0 || px > box.x1 || py < box.y0 || py > box.y1) continue
     const depth = slot.x + slot.y
@@ -1153,7 +1216,7 @@ function campusItems(env) {
 
   // Reception strip plant and lounge plant.
   plant(z.lounge.x + 0.5, z.lounge.y + 0.5)
-  plant(z.work.x + 0.6, z.work.y + z.work.d - 0.6)
+  plant(0.5, z.lounge.y - 0.8)
 
   // Low glass walls on the back and left edge of each room, in short segments
   // so people in front of or behind them sort correctly.
@@ -1229,6 +1292,17 @@ function drawZones(c, ox, oy, scale, L, P) {
     c.globalAlpha = P.mode === 'light' ? 0.16 : 0.11
     drawFloor(c, ox, oy, zone.x, zone.y, zone.w, zone.d, scale, { fill: zone.tint, stroke: zone.tint })
     c.restore()
+    if (!TEAMS.some((t) => t.label === zone.label)) continue
+    const fontPx = Math.max(8, Math.min(13, scale * 0.36))
+    const [x, y] = screenPt(ox, oy, zone.x + zone.w - 0.3, zone.y + zone.d - 0.3, 0, scale)
+    c.save()
+    c.font = '700 ' + fontPx + UI_FONT
+    c.textAlign = 'center'
+    drawNameBadge(c, zone.label, x, y, {
+      fontPx, textColor: P.mode === 'light' ? shade(zone.tint, -0.55) : zone.tint,
+      borderColor: zone.tint, pillColor: P.pillColor, full: true,
+    })
+    c.restore()
   }
 }
 
@@ -1240,15 +1314,14 @@ function drawZoneLabels(c, ox, oy, scale, L, P) {
   c.textAlign = 'center'
   for (const zone of Object.values(L.zones)) {
     // Rooms are named above their back wall; open areas on their outer edge.
-    const open = zone.label === 'DESCANSO' || zone.label === 'TERRAZA'
-    const [x, y] = zone.label === 'PUESTOS DE TRABAJO'
-      ? screenPt(ox, oy, zone.x, zone.y + zone.d / 2, 0.2, scale)
-      : open
+    const open = ['DESCANSO', 'SALA DE JUEGOS', 'BIBLIOTECA', 'TERRAZA'].includes(zone.label)
+    if (TEAMS.some((t) => t.label === zone.label)) continue
+    const [x, y] = open
         ? screenPt(ox, oy, zone.x + zone.w / 2, zone.y + zone.d, 0, scale)
         : screenPt(ox, oy, zone.x + (zone.label === 'SALA DE JUNTAS' ? 1.0 : zone.w / 2), zone.y, 2.3, scale)
     drawNameBadge(c, zone.label, x, y, {
       fontPx, textColor: P.mode === 'light' ? shade(zone.tint, -0.55) : zone.tint,
-      borderColor: zone.tint, pillColor: P.pillColor,
+      borderColor: zone.tint, pillColor: P.pillColor, full: true,
     })
   }
   c.restore()
@@ -1282,7 +1355,7 @@ function drawFrame(canvas, c, entries, tSec, selectedIndex, view) {
   // Size the scene for THIS many desks, then fit it (and apply the user's zoom +
   // pan) into the canvas. frameTransform is pure so the wheel handler computes
   // the identical transform.
-  const L = sceneLayout(Array.isArray(entries) ? entries.length : 0)
+  const L = sceneLayout(entries)
   const T = frameTransform(
     cssW,
     cssH,
@@ -1302,7 +1375,7 @@ function drawFrame(canvas, c, entries, tSec, selectedIndex, view) {
     selectedIndex >= 0 &&
     selectedIndex < entries.length
   ) {
-    drawSelection(c, ox, oy, scale, slotFor(entries, selectedIndex, L.cols), accent)
+    drawSelection(c, ox, oy, scale, slotFor(entries, selectedIndex, L), accent)
   }
 
   const idle = assignSpots(
@@ -1313,7 +1386,7 @@ function drawFrame(canvas, c, entries, tSec, selectedIndex, view) {
   const players = idle.filter(({ spot }) => spot.activity === 'ping pong').length
   const items = campusItems({ c, ox, oy, scale, L, P, tSec, entries, players })
   entries.forEach((entry, i) => {
-    const slot = slotFor(entries, i, L.cols)
+    const slot = slotFor(entries, i, L)
     items.push({ depth: slot.x + slot.y + 1.6, draw: () =>
       drawDeskAndAvatar(c, ox, oy, scale, slot, entry, i, tSec,
         { stroke, textSec, textTer, textQuat, accent, P }) })
@@ -1750,108 +1823,49 @@ function drawDeskAndAvatar(c, ox, oy, scale, slot, entry, index, tSec, palette) 
     P.shadowInk, 0.20)
   drawIsoBoxSoft(c, ox, oy, slot.x, slot.y, 0, DESK_W, DESK_D, 0.75, scale, P.deskWood)
 
-  // ---- Monitor: plinth + neck + bezel panel, and the light it throws ------
+  // ---- Screens: what each role works on -----------------------------------
+  const rig = rigOf(entry.profile)
   const monX = S.monX
   const monY = S.monY
-  const panW = S.panW
-  const panD = S.panD
-  const panH = S.panH
-  const panZ = S.panZ
-  const monCX = monX + panW * 0.5
-  const monCY = monY + panD * 0.5
-  drawIsoDiscSoft(c, ox, oy, monCX, monCY, 0.77, 0.15, scale, P.monitorShell, { top: 0.10 })
-  drawCylinder(c, ox, oy, monCX, monCY, 0.75, panZ + 0.02, 0.045, scale, P.monitorShell)
-  // The halo the panel throws is drawn BEFORE the panel, so it spills around it
-  // rather than washing over the screen. Additive, tinted by the running state.
-  if (online) {
-    const glowInk = busy ? P.screenGreenBusy : P.screenGreenIdle
-    const rgb = hexToRgb(glowInk) || { r: 140, g: 230, b: 170 }
-    const [gx, gy] = screenPt(ox, oy, monCX, monCY, panZ + panH * 0.5, scale)
-    const gr = Math.max(6, panW * 0.5 * scale * 2.0)
-    const gg = c.createRadialGradient(gx, gy, gr * 0.10, gx, gy, gr)
-    gg.addColorStop(0, 'rgba(' + rgb.r + ',' + rgb.g + ',' + rgb.b + ', 0.16)')
-    gg.addColorStop(0.5, 'rgba(' + rgb.r + ',' + rgb.g + ',' + rgb.b + ', 0.06)')
-    gg.addColorStop(1, 'rgba(' + rgb.r + ',' + rgb.g + ',' + rgb.b + ', 0)')
+  const screenInk = busy ? P.screenGreenBusy : P.screenGreenIdle
+  // One lit panel facing the sitter: bezel box, glass, then fake content.
+  const panel = (x, y, z, w, h) => {
+    drawIsoBoxSoft(c, ox, oy, x, y, z, w, 0.07, h, scale, P.monitorShell, { top: 0.16 })
+    const sp = (u, v) => screenPt(ox, oy, x + (0.055 + u * 0.89) * w, y + 0.07, z + (0.07 + v * 0.86) * h, scale)
+    const quad = [sp(0, 0), sp(1, 0), sp(1, 1), sp(0, 1)]
+    figurePoly(c, quad, online ? P.screenOnBase : P.screenOff)
+    if (!online) return
     c.save()
-    c.globalCompositeOperation = 'lighter'
-    fillEllipse(c, gx, gy, gr, gr, gg)
-    c.restore()
-  }
-  drawIsoBoxSoft(c, ox, oy, monX, monY, panZ, panW, panD, panH, scale,
-    P.monitorShell, { top: 0.16 })
-
-  // The screen itself: the panel's FRONT face (+y side), inset for the bezel.
-  // (u, v) ∈ [0,1]² maps onto that inset parallelogram, so the fake code lines
-  // land on the glass rather than over the frame.
-  const bezU0 = 0.055
-  const bezU1 = 0.945
-  const bezV0 = 0.07
-  const bezV1 = 0.93
-  const sp = (u, v) => screenPt(
-    ox, oy,
-    monX + (bezU0 + u * (bezU1 - bezU0)) * panW,
-    monY + panD,
-    panZ + (bezV0 + v * (bezV1 - bezV0)) * panH,
-    scale,
-  )
-  {
-    const p00 = sp(0, 0)
-    const p10 = sp(1, 0)
-    const p11 = sp(1, 1)
-    const p01 = sp(0, 1)
-    // Cool-grey glass either way: brightness alone signals on/off, so the
-    // screen never clashes with the profile-colored person in front of it.
-    const sg = c.createLinearGradient(p01[0], p01[1], p11[0], p11[1])
-    sg.addColorStop(0, online ? P.screenOnGlow : P.screenOffGlow)
-    sg.addColorStop(1, online ? P.screenOnBase : P.screenOff)
-    c.beginPath()
-    c.moveTo(p00[0], p00[1])
-    c.lineTo(p10[0], p10[1])
-    c.lineTo(p11[0], p11[1])
-    c.lineTo(p01[0], p01[1])
-    c.closePath()
-    c.fillStyle = sg
-    c.fill()
-  }
-
-  // Screen CONTENT when online: fake code/UI lines so a running station looks
-  // alive. Terminal-green regardless of the profile hue.
-  if (online) {
-    c.save()
-    const screenText = busy ? P.screenGreenBusy : P.screenGreenIdle
-    // Title bar across the top.
-    c.strokeStyle = screenText
-    c.lineWidth = 2
-    const [tx0, ty0] = sp(0.10, 0.86)
-    const [tx1, ty1] = sp(0.58, 0.86)
-    c.beginPath(); c.moveTo(tx0, ty0); c.lineTo(tx1, ty1); c.stroke()
-    // Code lines: a few left-aligned rows of varying width, brighter when busy.
-    c.lineWidth = busy ? 1.6 : 1.2
-    const rows = [
-      [0.10, 0.68, 0.58],
-      [0.18, 0.56, 0.66],
-      [0.18, 0.44, 0.44],
-      [0.10, 0.32, 0.62],
-      [0.26, 0.20, 0.36],
-    ]
-    for (let i = 0; i < rows.length; i++) {
-      const [uStart, v, uLen] = rows[i]
-      c.strokeStyle = screenText
-      const [ax2, ay2] = sp(uStart, v)
-      const [bx2, by2] = sp(uStart + uLen, v)
-      c.beginPath(); c.moveTo(ax2, ay2); c.lineTo(bx2, by2); c.stroke()
+    c.strokeStyle = screenInk
+    c.lineWidth = busy ? 1.5 : 1.1
+    const rows = [[0.1, 0.82, 0.5], [0.18, 0.64, 0.62], [0.18, 0.46, 0.4], [0.1, 0.28, 0.66]]
+    for (const [u, v, len] of rows) {
+      const from = sp(u, v), to = sp(u + len, v)
+      c.beginPath(); c.moveTo(from[0], from[1]); c.lineTo(to[0], to[1]); c.stroke()
     }
-    // Busy: a blinking cursor block at the end of an active line.
     if (busy) {
-      const blink = (Math.sin(tSec * 4 + index) + 1) / 2
-      c.globalAlpha = 0.35 + 0.55 * blink
-      c.fillStyle = screenText
-      const [cxp, cyp] = sp(0.60, 0.68)
-      const [cxp2] = sp(0.64, 0.68)
-      const cw = Math.abs(cxp2 - cxp) || 3
-      c.fillRect(cxp, cyp - 3, cw, 6)
+      c.globalAlpha = 0.35 + 0.55 * ((Math.sin(tSec * 4 + index + x) + 1) / 2)
+      const [bx, by] = sp(0.82, 0.82)
+      c.fillStyle = screenInk
+      c.fillRect(bx, by - 3, 3, 6)
     }
     c.restore()
+  }
+  const speaker = (x) => drawIsoBoxSoft(c, ox, oy, x, slot.y + 0.3, 0.75, 0.17, 0.17, 0.34, scale, '#1f242c')
+  if (rig.speakers) speaker(slot.x + 0.04)
+  for (const screen of rig.screens) {
+    const x = slot.x + screen.x
+    const mid = x + screen.w / 2
+    drawIsoDiscSoft(c, ox, oy, mid, monY + 0.035, 0.77, 0.13, scale, P.monitorShell, { top: 0.1 })
+    drawCylinder(c, ox, oy, mid, monY + 0.035, 0.75, 0.88, 0.04, scale, P.monitorShell)
+    panel(x, monY, 0.86, screen.w, screen.h || 0.6)
+  }
+  if (rig.speakers) speaker(slot.x + 2.0)
+  if (rig.laptop) {
+    const x = slot.x + rig.laptop.x
+    // Open laptop: lid behind, thin base toward the sitter.
+    panel(x, slot.y + 0.46, 0.77, rig.laptop.w, 0.46)
+    drawIsoBoxSoft(c, ox, oy, x, slot.y + 0.53, 0.75, rig.laptop.w, 0.46, 0.03, scale, '#8b95a5', { top: 0.2 })
   }
 
   // ---- Keyboard + mouse: what the hands are actually on -------------------
@@ -1862,10 +1876,17 @@ function drawDeskAndAvatar(c, ox, oy, scale, slot, entry, index, tSec, palette) 
   const kbY = S.kbY
   const kbW = S.kbW
   const kbD = S.kbD
+  // Laptop-only desks have no separate keyboard or mouse.
+  if (rig.screens.length) {
   drawIsoBoxSoft(c, ox, oy, kbX, kbY, 0.75, kbW, kbD, 0.045, scale,
     P.keyboard, { top: 0.06, edgeAlpha: 0.10 })
   drawIsoDiscSoft(c, ox, oy, kbX + kbW + 0.13, kbY + kbD * 0.5, 0.795, 0.065,
     scale, P.keyboard, { top: 0.16 })
+  }
+  if (rig.headphones) {
+    drawCylinder(c, ox, oy, slot.x + 0.22, slot.y + 0.75, 0.75, 0.86, 0.13, scale, '#1f242c')
+    drawIsoDiscSoft(c, ox, oy, slot.x + 0.22, slot.y + 0.75, 0.865, 0.07, scale, '#f472b6')
+  }
 
   // A mug on the free right-hand end of the desk, so the surface is not bare.
   const mugX = S.mugX
@@ -1980,7 +2001,7 @@ function drawDeskAndAvatar(c, ox, oy, scale, slot, entry, index, tSec, palette) 
   // chair so you can tell whose station it is. Offline reads dim (grey);
   // idle reads in the profile color.
   if (!busy) {
-    const [dnx, dny] = iso(monX + 0.4, monY + 0.4, 2.1, scale)
+    const [dnx, dny] = iso(monX + 0.4, monY + 0.4, 2.25, scale)
     const deskNameFontPx = 10
     c.save()
     c.globalAlpha = 1
@@ -2201,11 +2222,10 @@ function OfficeCanvas({ entries, selectedIndex, onPick }) {
     const rect = containerRef.current
       ? containerRef.current.getBoundingClientRect()
       : null
-    const count = (entriesRef.current || []).length
     return {
       cssW: Math.max(200, rect ? Math.floor(rect.width) : 640),
       cssH: Math.max(200, rect ? Math.floor(rect.height) : 400),
-      L: sceneLayout(count),
+      L: sceneLayout(entriesRef.current || []),
     }
   }
 
@@ -2760,6 +2780,8 @@ function OfficeDetailPanel({ entry, onClose }) {
       entry.description
         ? jsx('p', { className: 'text-xs text-[var(--ui-text-secondary)]', 'data-office-role': true, children: entry.description })
         : null,
+      jsx(OfficeMetric, { label: 'Equipo', value: teamOf(entry.profile).label }),
+      jsx(OfficeMetric, { label: 'Puesto', value: rigOf(entry.profile).name }),
       entry.model ? jsx(OfficeMetric, { label: 'Modelo (última sesión)', value: String(entry.model) }) : null,
       entry.sessions_24h != null ? jsx(OfficeMetric, { label: 'Sesiones iniciadas en 24 h', value: String(entry.sessions_24h) }) : null,
       entry.tokens_24h != null ? jsx(OfficeMetric, { label: 'Tokens de esas sesiones', value: formatCompact(Number(entry.tokens_24h) || 0) }) : null,
